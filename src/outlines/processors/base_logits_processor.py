@@ -1,5 +1,6 @@
 """Base class for logits processors."""
 
+import copy
 from abc import abstractmethod
 from typing import TypeVar
 
@@ -53,6 +54,24 @@ class OutlinesLogitsProcessor:
 
         """
         pass # pragma: no cover
+
+    def copy(self) -> "OutlinesLogitsProcessor":
+        """Return an independent copy of the logits processor.
+
+        The copy has the same configuration as the original but its own
+        generation state. This is useful when several generations, for
+        instance several streams, need to run concurrently without resetting
+        each other's state.
+
+        Returns
+        -------
+        OutlinesLogitsProcessor
+            A copy of the logits processor, ready for a new generation.
+
+        """
+        processor = copy.deepcopy(self)
+        processor.reset()
+        return processor
 
     @abstractmethod
     def process_logits(

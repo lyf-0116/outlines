@@ -47,6 +47,12 @@ class LLGuidanceLogitsProcessor(OutlinesLogitsProcessor):
         """Ensure self._setup is called again for the next generation."""
         self.is_first_token = True
 
+    def copy(self) -> "LLGuidanceLogitsProcessor":
+        """Return an independent logits processor with its own matchers."""
+        return LLGuidanceLogitsProcessor(
+            self.grammar, self.llg_tokenizer, self.tensor_library_name
+        )
+
     def _setup(self, batch_size: int) -> None:
         """Setup the LLMatchers, the bitmask and some functions used in the
         `process_logits` method.

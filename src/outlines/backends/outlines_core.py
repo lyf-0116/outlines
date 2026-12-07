@@ -39,6 +39,10 @@ class OutlinesCoreLogitsProcessor(OutlinesLogitsProcessor):
         """Reset the logits processor."""
         self.is_first_token = True
 
+    def copy(self) -> "OutlinesCoreLogitsProcessor":
+        """Return an independent logits processor with its own guides."""
+        return OutlinesCoreLogitsProcessor(self.index, self.tensor_library_name)
+
     def _setup(self, batch_size: int, vocab_size: int) -> None:
         """Set the guides, bitmasks and some functions used in the
         `process_logits` method.

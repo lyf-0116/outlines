@@ -35,6 +35,12 @@ class XGrammarLogitsProcessor(OutlinesLogitsProcessor):
         """Ensure self._setup is called again for the next generation."""
         self.is_first_token = True
 
+    def copy(self) -> "XGrammarLogitsProcessor":
+        """Return an independent logits processor with its own matchers."""
+        return XGrammarLogitsProcessor(
+            self.compiled_grammar, self.tensor_library_name
+        )
+
     def _setup(self, batch_size: int, vocab_size: int) -> None:
         """Setup the logits processor for a new generation."""
         if self.tensor_library_name == "torch":

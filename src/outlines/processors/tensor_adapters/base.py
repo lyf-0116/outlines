@@ -25,6 +25,12 @@ class TensorAdapter(ABC):
     """
     library_name: str
 
+    def __deepcopy__(self, memo):
+        # Tensor adapters only hold a reference to the tensor library module,
+        # which cannot be deep-copied. They are stateless, so create a new
+        # adapter instead.
+        return self.__class__()
+
     @abstractmethod
     def shape(self, tensor: TensorType) -> list[int]:
         """Get the shape of the tensor.
