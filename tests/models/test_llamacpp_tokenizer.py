@@ -274,6 +274,94 @@ def test_negative_n_skips_invalid_token():
     assert tok.eos_token == eos_piece.decode()
 
 
+def test_negative_n_retries_with_larger_buffer():
+    """llama_token_to_piece returns the negative of the required buffer
+    size when the buffer is too small. The token must be retried with a
+    larger buffer instead of being dropped from the vocabulary."""
+    long_piece = "中文字符合并成的长词元" * 3  # 36 bytes > 32-byte buffer
+    long_piece_bytes = long_piece.encode("utf-8")
+    eos_piece = b"</s>"
+    pieces = {0: b"hi", 1: long_piece_bytes, 2: eos_piece}
+    model = _make_mock_model(n_vocab=3, eos_id=2, pieces=pieces)
+
+    def fake_llama_token_to_piece(vocab, token_id, buf, buf_size, *args):
+        data = pieces[token_id]
+        n = len(data)
+        if buf_size < n:
+            # real llama.cpp behavior: report the required size as a
+            # negative number without writing anything
+            return -n
+        ctypes.memmove(buf, data, n)
+        return n
+
+    with patch.dict(
+        "sys.modules",
+        {
+            "llama_cpp": MagicMock(
+                llama_model_get_vocab=MagicMock(return_value=MagicMock()),
+                llama_token_to_piece=fake_llama_token_to_piece,
+            ),
+        },
+    ):
+        tok = LlamaCppTokenizer.__new__(LlamaCppTokenizer)
+        tok.__init__(model)
+
+    # The long token must be present, mapped to its own id
+    assert tok.vocabulary[long_piece] == 1
+    assert tok.vocabulary["hi"] == 0
+    assert tok.eos_token == eos_piece.decode()
+
+
+def test_non_utf8_pieces_kept_as_distinct_bytes():
+    """Token pieces that are not valid UTF-8 (e.g. byte-fallback tokens
+    covering part of a multi-byte character) must be stored as bytes so
+    that distinct tokens don't collapse onto the U+FFFD replacement
+    character."""
+    eos_piece = b"</s>"
+    # b"\xe4", b"\xbd", b"\xa0" are the UTF-8 bytes of "丝" split up;
+    # each one is invalid UTF-8 on its own.
+    pieces = {
+        0: b"ok",
+        1: b"\xe4",
+        2: b"\xbd",
+        3: b"\xa0",
+        4: "丝".encode("utf-8"),
+        5: eos_piece,
+    }
+    model = _make_mock_model(n_vocab=6, eos_id=5, pieces=pieces)
+
+    def fake_llama_token_to_piece(vocab, token_id, buf, buf_size, *args):
+        data = pieces[token_id]
+        n = len(data)
+        if buf_size >= n:
+            ctypes.memmove(buf, data, n)
+        return n
+
+    with patch.dict(
+        "sys.modules",
+        {
+            "llama_cpp": MagicMock(
+                llama_model_get_vocab=MagicMock(return_value=MagicMock()),
+                llama_token_to_piece=fake_llama_token_to_piece,
+            ),
+        },
+    ):
+        tok = LlamaCppTokenizer.__new__(LlamaCppTokenizer)
+        tok.__init__(model)
+
+    # Each byte token keeps its own id; nothing collapses onto "�"
+    assert tok.vocabulary[b"\xe4"] == 1
+    assert tok.vocabulary[b"\xbd"] == 2
+    assert tok.vocabulary[b"\xa0"] == 3
+    assert "�" not in tok.vocabulary
+    # Valid UTF-8 pieces are still stored as strings
+    assert tok.vocabulary["丝"] == 4
+    assert tok.vocabulary["ok"] == 0
+    # Hashing and equality must work with mixed str/bytes keys
+    assert isinstance(hash(tok), int)
+    assert tok == tok
+
+
 def test_spiece_underline_constant():
     token = f"{SPIECE_UNDERLINE}hello"
     tokenizer = LlamaCppTokenizer.__new__(LlamaCppTokenizer)

@@ -1,6 +1,6 @@
 """Backend class for Outlines Core."""
 
-from typing import Callable, Dict, List
+from typing import Any, Callable, Dict, List, Union
 
 from outlines_core import Guide, Index, Vocabulary
 from outlines_core.json_schema import build_regex_from_schema
@@ -257,22 +257,24 @@ class OutlinesCoreBackend(BaseBackend):
 
     @staticmethod
     def create_outlines_core_vocabulary(
-        vocab: Dict[str, int],
+        vocab: Dict[Any, int],
         eos_token_id: int,
-        eos_token: str,
-        token_to_str: Callable[[str], str],
+        eos_token: Any,
+        token_to_str: Callable[[Any], Any],
     ) -> Vocabulary:
         """Create an Outlines Core Vocabulary instance.
 
         Parameters
         ----------
-        vocab: Dict[str, int]
-            The vocabulary to create an Outlines Core vocabulary from.
+        vocab: Dict[Union[str, bytes], int]
+            The vocabulary to create an Outlines Core vocabulary from. Keys
+            are token strings, or raw bytes for token pieces that are not
+            valid UTF-8 (e.g. byte-fallback tokens).
         eos_token_id: int
             The EOS token ID.
-        eos_token: str
+        eos_token: Union[str, bytes]
             The EOS token.
-        token_to_str: Callable[[str], str]
+        token_to_str: Callable[[Union[str, bytes]], Union[str, bytes]]
             The function to convert a token to a string.
 
         Returns
@@ -281,7 +283,7 @@ class OutlinesCoreBackend(BaseBackend):
             The Outlines Core Vocabulary instance.
 
         """
-        formatted_vocab: Dict[str, List[int]] = {}
+        formatted_vocab: Dict[Union[str, bytes], List[int]] = {}
         for token, token_id in vocab.items():
             # This step is necessary to transform special tokens into their
             # string representation, in particular for spacing. We need those
@@ -291,4 +293,15 @@ class OutlinesCoreBackend(BaseBackend):
             formatted_vocab.setdefault(token_as_str, []).append(token_id)
         eos_token_as_str = token_to_str(eos_token)
         formatted_vocab.pop(eos_token_as_str, None)
+        if any(isinstance(token, bytes) for token in formatted_vocab):
+            # `Vocabulary` does not accept a dictionary with mixed `str`
+            # and `bytes` keys, so the tokens must be inserted one by one.
+            # Byte tokens represent token pieces that are not valid UTF-8
+            # on their own, such as byte-fallback tokens covering part of
+            # a multi-byte character.
+            vocabulary = Vocabulary(eos_token_id, {})
+            for token_as_str, token_ids in formatted_vocab.items():
+                for token_id in token_ids:
+                    vocabulary.insert(token_as_str, token_id)
+            return vocabulary
         return Vocabulary(eos_token_id, formatted_vocab)

@@ -109,6 +109,81 @@ def test_outlines_core_processor_numpy(regex):
         assert re.match(regex, tokenizer.decode(input_ids[1])[0])
 
 
+def test_outlines_core_processor_llamacpp_chinese_enum_no_hf_tokenizer():
+    """Drive the processor with forced logits so the model emits the
+    tokens of a JSON object containing Chinese text and enum values.
+
+    Without a HF tokenizer, the llama.cpp vocabulary contains byte
+    tokens for pieces that are not valid UTF-8. The state machine must
+    advance on the exact same tokens that are decoded, terminate exactly
+    after the closing brace (EOS is the only token allowed there) and
+    decode to the exact target string.
+    """
+    import json
+
+    import numpy as np
+    from outlines_core.json_schema import build_regex_from_schema
+
+    model = model_llamacpp()
+    # the default llama-cpp-python tokenizer has no HF tokenizer, so the
+    # vocabulary was built from the raw token pieces
+    assert model.tokenizer._hf_tokenizer is None
+
+    backend = OutlinesCoreBackend(model)
+    schema = {
+        "type": "object",
+        "properties": {
+            "empty": {"type": "string"},
+            "zh": {"type": "string"},
+            "status": {"enum": ["正常", "异常", "维护中"]},
+            "count": {"type": "integer"},
+        },
+        "required": ["empty", "zh", "status", "count"],
+        "additionalProperties": False,
+    }
+    regex = build_regex_from_schema(json.dumps(schema, ensure_ascii=False))
+    index = Index(regex, backend.vocabulary)
+    processor = OutlinesCoreLogitsProcessor(index, "numpy")
+
+    llama_model = model.model
+    vocab_size = llama_model.n_vocab()
+    eos_token_id = model.tokenizer.eos_token_id
+
+    targets = [
+        '{"empty":"","zh":"纯中文","status":"维护中","count":3}',
+        '{"empty":"(括号)","zh":"北京","status":"正常","count":100}',
+        '{"empty":"","zh":"𠮷","status":"异常","count":0}',
+    ]
+    for target in targets:
+        # tokenize the target the way llama.cpp would produce it; the
+        # dummy leading character absorbs the sentencepiece prefix space
+        target_tokens = llama_model.tokenize(
+            ("x" + target).encode("utf-8"), add_bos=False, special=False
+        )[1:]
+        generated = [llama_model.token_bos()]
+        processor.reset()
+        for token_id in target_tokens:
+            input_ids = np.array([generated], dtype=np.int64)
+            logits = np.full((1, vocab_size), -1e30, dtype=np.float32)
+            logits[0, token_id] = 0.0
+            output = processor(input_ids, logits)
+            # the token the model wants to emit must be allowed by the FSM
+            assert int(np.argmax(output[0])) == token_id
+            generated.append(token_id)
+        # after the closing brace, EOS must be the only allowed token so
+        # generation terminates instead of stopping at a half object
+        input_ids = np.array([generated], dtype=np.int64)
+        logits = np.full((1, vocab_size), -1e30, dtype=np.float32)
+        logits[0, eos_token_id] = 0.0
+        output = processor(input_ids, logits)
+        assert int(np.argmax(output[0])) == eos_token_id
+        assert int(np.sum(output[0] > -1e29)) == 1
+        # the decoded text must match the target exactly
+        assert model.tokenizer.decode(generated[1:])[0] == target
+        parsed = json.loads(target)
+        assert parsed["status"] in ["正常", "异常", "维护中"]
+
+
 @pytest.mark.skipif(not HAS_MLX, reason="MLX tests require Apple Silicon")
 def test_outlines_core_processor_mlx():
     model = model_mlxlm()
@@ -279,6 +354,54 @@ def test_create_vocabulary_duplicate_decoded_strings():
     assert captured["hi"] == [3]
     assert len(captured) == 2
     assert sum(len(ids) for ids in captured.values()) == 3
+
+
+def test_create_vocabulary_with_bytes_tokens():
+    """Token pieces that are not valid UTF-8 (byte-fallback tokens) are
+    stored as bytes. `Vocabulary` does not accept a dict with mixed str
+    and bytes keys, so the vocabulary must be built by insertion while
+    preserving every token id."""
+    vocab = {
+        "hello": 1,
+        "中": 2,
+        b"\xe4": 3,
+        b"\xbd": 4,
+        "<eos>": 0,
+    }
+    eos_token_id = 0
+    eos_token = "<eos>"
+
+    vocabulary = OutlinesCoreBackend.create_outlines_core_vocabulary(
+        vocab, eos_token_id, eos_token, lambda token: token
+    )
+
+    assert vocabulary.get("hello") == [1]
+    assert vocabulary.get("中") == [2]
+    assert vocabulary.get(b"\xe4") == [3]
+    assert vocabulary.get(b"\xbd") == [4]
+    # the EOS token is removed from the vocabulary
+    assert vocabulary.get("<eos>") is None
+    assert vocabulary.get_eos_token_id() == eos_token_id
+
+
+def test_create_vocabulary_bytes_tokens_do_not_collapse():
+    """Distinct byte tokens must remain distinct entries of the
+    vocabulary instead of collapsing onto a single replacement
+    character."""
+    vocab = {
+        b"\xe4": 1,
+        b"\xe5": 2,
+        b"\xad": 3,
+        "<eos>": 0,
+    }
+
+    vocabulary = OutlinesCoreBackend.create_outlines_core_vocabulary(
+        vocab, 0, "<eos>", lambda token: token
+    )
+
+    assert vocabulary.get(b"\xe4") == [1]
+    assert vocabulary.get(b"\xe5") == [2]
+    assert vocabulary.get(b"\xad") == [3]
 
 
 def test_json_schema_logits_processor_applies_whitespace_pattern():

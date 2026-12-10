@@ -11,7 +11,7 @@ class Tokenizer(Hashable, Protocol):
     eos_token: str
     eos_token_id: int
     pad_token_id: int
-    vocabulary: Dict[str, int]
+    vocabulary: Dict[Union[str, bytes], int]
     special_tokens: Set[str]
 
     def encode(

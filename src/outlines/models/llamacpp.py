@@ -30,7 +30,7 @@ class LlamaCppTokenizer(Tokenizer):
     def __init__(self, model: "Llama"):
         self.tokenizer = model.tokenizer()
         self.special_tokens: Set[str] = set()
-        self.vocabulary: Dict[str, int] = dict()
+        self.vocabulary: Dict[Union[str, bytes], int] = dict()
 
         # TODO: Remove when https://github.com/ggerganov/llama.cpp/pull/5613
         # is resolved
@@ -62,18 +62,33 @@ class LlamaCppTokenizer(Tokenizer):
                     0,
                     True
                 )
-                # n < 0 is an error return from llama_token_to_piece;
-                # skip invalid tokens so they don't pollute the vocabulary.
-                if n < 0:
-                    continue
-                # n > size means the piece was truncated; retry with a
-                # larger buffer so distinct tokens are not collapsed.
-                if n > size:
-                    big = (ctypes.c_char * n)()
-                    llama_token_to_piece(vocab, i, big, n, 0, True)
-                    token_piece = big[:n].decode("utf-8", errors="replace")  # type: ignore
+                if n < 0 or n > size:
+                    # The buffer is too small for the piece: llama.cpp
+                    # returns the required size as a negative number, while
+                    # some bindings return it as a positive number larger
+                    # than the buffer. Retry once with a large enough
+                    # buffer so long tokens are not dropped.
+                    needed = -n if n < 0 else n
+                    big = (ctypes.c_char * needed)()
+                    m = llama_token_to_piece(vocab, i, big, needed, 0, True)
+                    if m < 0:
+                        # Persistent error return from
+                        # llama_token_to_piece; skip invalid tokens so they
+                        # don't pollute the vocabulary.
+                        continue
+                    piece = big[:m]
                 else:
-                    token_piece = buffer[:n].decode("utf-8", errors="replace")  # type: ignore
+                    piece = buffer[:n]
+                # Keep the exact bytes of the token piece. Pieces that are
+                # not valid UTF-8 on their own (e.g. byte-fallback tokens
+                # covering part of a multi-byte character) are stored as
+                # bytes so that distinct tokens don't collapse onto the
+                # U+FFFD replacement character.
+                token_piece: Union[str, bytes]
+                try:
+                    token_piece = piece.decode("utf-8")  # type: ignore
+                except UnicodeDecodeError:
+                    token_piece = bytes(piece)  # type: ignore
                 self.vocabulary[token_piece] = i
                 if i == self.eos_token_id:
                     self.eos_token = token_piece
@@ -134,7 +149,7 @@ class LlamaCppTokenizer(Tokenizer):
         # We create a custom hash as pickle.dumps(self) is not stable
         if self._hash is None:
             self._hash = hash((
-                tuple(sorted(self.vocabulary.items())),
+                tuple(sorted(self.vocabulary.items(), key=lambda x: x[1])),
                 self.eos_token_id,
                 self.eos_token,
                 self.pad_token_id,
